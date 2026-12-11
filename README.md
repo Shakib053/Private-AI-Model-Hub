@@ -6,15 +6,25 @@ An on-device AI workspace for iPhone and iPad, built with SwiftUI, Apple Foundat
 
 Private AI Model Hub brings chat, text and document tasks, and saved results into one iOS app. On physical devices, it uses Apple Foundation Models when available or a downloaded MLX model. Conversations and saved results are stored on the device.
 
-### Screenshots and demo
+## iPhone Screenshots
 
-| Home | Chat | Models |
-| --- | --- | --- |
-| Screenshot coming soon | Screenshot coming soon | Screenshot coming soon |
+See the workspace, on-device chat, and model catalog, then explore the built-in tools and saved results.
 
-**Demo video:** Coming soon.
+| AI workspace | On-device chat | Model catalog |
+| :---: | :---: | :---: |
+| <img src="docs/readme/01-AI-Workspace.jpg" width="225" alt="Home workspace with a ready model and task shortcuts"> | <img src="docs/readme/02-On-Device-Chat.jpg" width="225" alt="Dark mode chat with a follow-up question and a streamed response"> | <img src="docs/readme/03-Model-Catalog.jpg" width="225" alt="Searchable catalog with model details and download controls"> |
 
-Replace these placeholders with screenshots and a video recorded from the app. Keep personal conversation content out of the recordings.
+| Read image text | Summarize | Rewrite |
+| :---: | :---: | :---: |
+| <img src="docs/readme/04-Read-Image-Text.jpg" width="225" alt="Text recognized from a photographed page"> | <img src="docs/readme/05-Summarize.jpg" width="225" alt="Generated summary with Save, Copy, and Share controls"> | <img src="docs/readme/06-Rewrite.jpg" width="225" alt="Rewritten text displayed in dark mode"> |
+
+| Extract | History | Settings |
+| :---: | :---: | :---: |
+| <img src="docs/readme/07-Extract.jpg" width="225" alt="Meeting dates, amounts, and key points grouped in an extraction result"> | <img src="docs/readme/08-History.jpg" width="225" alt="Searchable History with saved results and a pinned chat"> | <img src="docs/readme/09-Settings.jpg" width="225" alt="Settings with appearance controls and default model selection"> |
+
+### App Preview
+
+[View the 28-second MP4 demo](docs/readme/App-Preview.mp4) to see on-device chat, model browsing, image text recognition, and saved results in action.
 
 ## Features
 
