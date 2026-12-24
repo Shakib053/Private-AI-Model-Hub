@@ -6,7 +6,7 @@ import Vision
 enum HomeImportError: LocalizedError {
     case noText
     case unreadableFile
-    case tooLong
+    case tooLong(limit: Int)
     case fileTooLarge
     case tooManyPages
 
@@ -16,15 +16,15 @@ enum HomeImportError: LocalizedError {
         case .unreadableFile: String(localized: "This file could not be read. Choose a PDF, TXT, or Markdown file.")
         case .fileTooLarge: String(localized: "This file is too large. Choose a document of 10 MB or less.")
         case .tooManyPages: String(localized: "This PDF has too many pages. Choose a document with 100 pages or fewer.")
-        case .tooLong: String(localized: "This content is too long for one chat request. Shorten it to 10,000 characters.")
+        case .tooLong(let limit): String(localized: "This content is too long. The limit is \(limit.formatted()) characters.")
         }
     }
 }
 
 enum HomeContentExtractor {
-    nonisolated static func document(from url: URL) async throws -> String {
+    nonisolated static func document(from url: URL, limit: Int = 10_000) async throws -> String {
         let worker = Task.detached(priority: .userInitiated) {
-            try extractDocument(from: url)
+            try extractDocument(from: url, limit: limit)
         }
         return try await withTaskCancellationHandler {
             let text = try await worker.value
@@ -35,7 +35,7 @@ enum HomeContentExtractor {
         }
     }
 
-    nonisolated private static func extractDocument(from url: URL) throws -> String {
+    nonisolated private static func extractDocument(from url: URL, limit: Int) throws -> String {
         try Task.checkCancellation()
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -43,7 +43,7 @@ enum HomeContentExtractor {
         let data = try readDocumentData(from: url)
         let text: String
         if url.pathExtension.lowercased() == "pdf" {
-            text = try extractPDFText(from: data)
+            text = try extractPDFText(from: data, limit: limit)
         } else {
             guard let decoded = String(data: data, encoding: .utf8) else {
                 throw HomeImportError.unreadableFile
@@ -53,7 +53,7 @@ enum HomeContentExtractor {
         try Task.checkCancellation()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw HomeImportError.noText }
-        guard trimmed.count <= 10_000 else { throw HomeImportError.tooLong }
+        guard trimmed.count <= limit else { throw HomeImportError.tooLong(limit: limit) }
         return trimmed
     }
 
@@ -73,7 +73,7 @@ enum HomeContentExtractor {
         return data
     }
 
-    nonisolated private static func extractPDFText(from data: Data) throws -> String {
+    nonisolated private static func extractPDFText(from data: Data, limit: Int) throws -> String {
         guard let document = PDFDocument(data: data), !document.isLocked else {
             throw HomeImportError.unreadableFile
         }
@@ -86,11 +86,11 @@ enum HomeContentExtractor {
             }
             try Task.checkCancellation()
             guard let pageText, !pageText.isEmpty else { continue }
-            guard pageText.count <= 10_000 else { throw HomeImportError.tooLong }
+            guard pageText.count <= limit else { throw HomeImportError.tooLong(limit: limit) }
             let section = String(localized: "Page \(index + 1):\n\(pageText)")
             let separator = extracted.isEmpty ? "" : "\n\n"
-            guard extracted.count + separator.count + section.count <= 10_000 else {
-                throw HomeImportError.tooLong
+            guard extracted.count + separator.count + section.count <= limit else {
+                throw HomeImportError.tooLong(limit: limit)
             }
             extracted += separator + section
         }

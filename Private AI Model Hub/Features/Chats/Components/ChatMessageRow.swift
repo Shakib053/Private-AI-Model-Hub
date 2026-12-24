@@ -9,6 +9,7 @@ struct ChatMessageRow: View {
     /// assistant bubbles then show which model produced them.
     let showsModelLabel: Bool
     let style: ChatVisualStyle
+    let speech: SpeechReader
     let regenerate: () -> Void
 
     var body: some View {
@@ -23,7 +24,7 @@ struct ChatMessageRow: View {
                 }
             }
 
-            if message.role == .assistant, !message.text.isEmpty {
+            if message.role == .assistant, !message.text.isEmpty, !(isSending && isLastMessage) {
                 responseTools
             }
 
@@ -34,7 +35,7 @@ struct ChatMessageRow: View {
             }
 
             if message.role == .assistant, message.isInterrupted {
-                Label("Response stopped — regenerate to continue", systemImage: "stop.circle.fill")
+                Label("Response stopped", systemImage: "stop.circle.fill")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -55,13 +56,22 @@ struct ChatMessageRow: View {
     }
 
     private var bubble: some View {
-        Text(displayText)
+        bubbleText
             .font(.system(.body, design: .default))
             .foregroundStyle(.primary)
             .padding(14)
             .background(message.role == .user ? style.userBubbleFill : style.assistantBubbleFill)
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .frame(maxWidth: 320, alignment: .leading)
+            .frame(maxWidth: message.role == .user ? 320 : 600, alignment: message.role == .user ? .trailing : .leading)
+    }
+
+    @ViewBuilder
+    private var bubbleText: some View {
+        if message.role == .assistant, !message.text.isEmpty, !message.isErrorResponse {
+            MarkdownText(text: message.text).equatable()
+        } else {
+            Text(displayText).textSelection(.enabled)
+        }
     }
 
     private var responseTools: some View {
@@ -70,14 +80,28 @@ struct ChatMessageRow: View {
                 UIPasteboard.general.string = message.text
             } label: {
                 Image(systemName: "doc.on.doc")
-                    .frame(width: 36, height: 32)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Copy response")
+
+            if !message.isErrorResponse {
+                let isSpeaking = speech.speakingID == message.id
+                Button {
+                    speech.toggle(message.text, id: message.id)
+                } label: {
+                    Image(systemName: isSpeaking ? "stop.circle" : "speaker.wave.2")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(isSpeaking ? "Stop reading" : "Read response aloud")
+            }
 
             if isLastMessage, !message.isSafetyResponse {
                 Button(action: regenerate) {
                     Image(systemName: "arrow.clockwise")
-                        .frame(width: 36, height: 32)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .disabled(isSending)
                 .accessibilityLabel("Regenerate response")

@@ -8,7 +8,7 @@ struct SavedTaskResultView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text(item.resultText).textSelection(.enabled)
+                MarkdownText(text: item.resultText)
                 Button("View source") { showsSource = true }
                 HStack {
                     Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.resultText }

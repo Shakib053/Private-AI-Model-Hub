@@ -9,6 +9,8 @@ struct ChatView: View {
     @State private var viewModel: ChatViewModel
     @State private var composerText = ""
     @State private var composerID = UUID()
+    @State private var speech = SpeechReader()
+    @State private var showsAssistantPicker = false
     @State private var showsModelPicker = false
     @State private var showsModelSetup = false
     @State private var showsDeleteConfirmation = false
@@ -95,6 +97,10 @@ struct ChatView: View {
             )
                 .environment(appState)
         }
+        .sheet(isPresented: $showsAssistantPicker) {
+            ChatAssistantPicker(selected: viewModel.assistant, select: viewModel.selectAssistant)
+        }
+        .onDisappear { speech.stop() }
         #if !targetEnvironment(simulator)
         .sheet(isPresented: $showsModelSetup, onDismiss: {
             guard case .failed = viewModel.state,
@@ -108,6 +114,7 @@ struct ChatView: View {
         .alert("Delete this conversation?", isPresented: $showsDeleteConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
+                viewModel.stopResponse()
                 viewModel.deleteConversation()
                 dismiss()
             }
@@ -198,6 +205,13 @@ struct ChatView: View {
                         )
                     }
                     .disabled(!viewModel.hasConversation)
+                    ShareLink(
+                        item: viewModel.messages.transcript(title: viewModel.conversationTitle),
+                        preview: SharePreview(viewModel.conversationTitle)
+                    ) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(viewModel.isSending || viewModel.messages.modelHistory.isEmpty)
                     Button(role: .destructive) {
                         showsDeleteConfirmation = true
                     } label: {
@@ -245,7 +259,7 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(spacing: 12) {
                         if viewModel.messages.isEmpty {
-                            ChatConversationEmptyState()
+                            ChatConversationEmptyState(assistant: viewModel.assistant)
                         }
                         ForEach(viewModel.messages) { message in
                             ChatMessageRow(
@@ -253,8 +267,10 @@ struct ChatView: View {
                                 isSending: viewModel.isSending,
                                 isLastMessage: message.id == viewModel.messages.last?.id,
                                 showsModelLabel: showsModelLabels,
-                                style: style
+                                style: style,
+                                speech: speech
                             ) {
+                                speech.stop()
                                 _ = viewModel.regenerateLastResponse()
                             }
                             .id(message.id)
@@ -310,16 +326,24 @@ struct ChatView: View {
                 )
             }
 
+            if viewModel.messages.isEmpty, composerText.isEmpty, viewModel.state == .ready,
+               !viewModel.assistant.starters.isEmpty {
+                ChatStarterRow(starters: viewModel.assistant.starters, select: send)
+            }
+
             ChatComposer(
                 text: $composerText,
                 activeModel: viewModel.currentModel,
+                assistant: viewModel.assistant,
                 backendMode: viewModel.backendMode,
                 isSending: viewModel.isSending,
                 isSwitchingModel: viewModel.state != .ready,
                 isFocused: $isComposerFocused,
                 style: style,
                 showModelPicker: { showsModelPicker = true },
-                send: sendCurrentPrompt
+                showAssistantPicker: { showsAssistantPicker = true },
+                send: sendCurrentPrompt,
+                stop: viewModel.stopResponse
             )
             .id(composerID)
         }
@@ -338,7 +362,7 @@ struct ChatView: View {
         let recordedModelIDs = Set(
             viewModel.messages
                 .filter { $0.role == .assistant }
-                .filter { !$0.isSafetyResponse }
+                .filter { !$0.isSafetyResponse && !$0.isErrorResponse }
                 .map(\.modelID)
                 .filter { !$0.isEmpty }
         )
@@ -346,9 +370,13 @@ struct ChatView: View {
     }
 
     private func sendCurrentPrompt() {
-        let prompt = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        send(composerText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func send(_ prompt: String) {
         guard viewModel.sendPrompt(prompt) else { return }
 
+        speech.stop()
         isComposerFocused = false
         composerText = ""
         composerID = UUID()

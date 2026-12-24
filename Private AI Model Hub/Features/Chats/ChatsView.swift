@@ -12,6 +12,7 @@ struct ChatsView: View {
     @State private var persistenceError: String?
     @State private var resultToDelete: SavedTaskResult?
     @State private var startsNewChat = false
+    @State private var showsClearConfirmation = false
     @FocusState private var isSearchFocused: Bool
 
     private var query: String {
@@ -89,7 +90,7 @@ struct ChatsView: View {
                     .padding(.vertical, 8)
                     .frame(maxWidth: 650)
                     .frame(maxWidth: .infinity)
-                    .background(AppPalette.background)
+                    .background(AppPalette.background, ignoresSafeAreaEdges: .horizontal)
             }
             .background {
                 AppBackground()
@@ -135,6 +136,17 @@ struct ChatsView: View {
                 }
             } message: {
                 Text("This permanently deletes the conversation and its messages from this device.")
+            }
+            .alert("Clear recent conversations?", isPresented: $showsClearConfirmation) {
+                Button("Cancel", role: .cancel) {}
+                Button("Clear", role: .destructive) {
+                    for conversation in recentConversations {
+                        modelContext.delete(conversation)
+                    }
+                    saveChanges()
+                }
+            } message: {
+                Text("This permanently deletes every unpinned conversation from this device. Pinned conversations and saved results stay.")
             }
             .alert("Couldn’t update conversations", isPresented: Binding(
                 get: { persistenceError != nil },
@@ -230,14 +242,9 @@ struct ChatsView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             if showsClear {
-                Button("Clear") {
-                    for conversation in recentConversations {
-                        modelContext.delete(conversation)
-                    }
-                    saveChanges()
-                }
-                .font(.subheadline)
-                .foregroundStyle(AppPalette.accent)
+                Button("Clear") { showsClearConfirmation = true }
+                    .font(.subheadline)
+                    .foregroundStyle(AppPalette.accent)
             }
         }
         .padding(.horizontal, 2)
@@ -448,7 +455,9 @@ private struct ConversationRow: View {
                .max(by: { $0.createdAt < $1.createdAt }) {
             return match.text
         }
-        let latest = conversation.latestMessage?.text ?? ""
+        let latest = String((conversation.latestMessage?.text ?? "").prefix(300))
+        let plain = MarkdownParser.spokenText(in: latest).replacingOccurrences(of: "\n", with: " ")
+        guard plain.isEmpty else { return plain }
         return latest.isEmpty ? String(localized: "No response yet") : latest
     }
 

@@ -8,6 +8,7 @@ struct HomeView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var path = NavigationPath()
     @State private var workspace: WorkspaceInput?
+    @State private var showsCreateImage = false
     @State private var content = ""
     @State private var pendingAction: HomeAction?
     @State private var showsContentSheet = false
@@ -27,7 +28,7 @@ struct HomeView: View {
                     SectionHeader(title: "Tools")
                         .accessibilityAddTraits(.isHeader)
                     LazyVGrid(columns: toolColumns, spacing: 12) {
-                        ForEach(HomeAction.allCases.filter { $0 != .askAI }) { action in
+                        ForEach(HomeAction.tools) { action in
                             Button { open(action) } label: { actionCard(action) }
                                 .buttonStyle(.plain)
                         }
@@ -50,6 +51,9 @@ struct HomeView: View {
             }
             .navigationDestination(item: $workspace) { input in
                 TaskWorkspaceView(input: input)
+            }
+            .navigationDestination(isPresented: $showsCreateImage) {
+                if #available(iOS 18.1, *) { CreateImageView() }
             }
             .sheet(isPresented: $showsContentSheet) { contentSheet }
             .onChange(of: selectedPhoto) { _, photo in
@@ -176,10 +180,10 @@ struct HomeView: View {
             Text(action.subtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, minHeight: 110, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 110, maxHeight: .infinity, alignment: .topLeading)
         .padding(14)
         .appCard()
         .contentShape(RoundedRectangle(cornerRadius: 20))
@@ -303,6 +307,8 @@ struct HomeView: View {
     private func open(_ action: HomeAction) {
         if action == .askAI {
             beginChat(with: "")
+        } else if action == .createImage {
+            showsCreateImage = true
         } else if content.count > 10_000 {
             pendingAction = action
             showsContentSheet = true
@@ -321,7 +327,7 @@ struct HomeView: View {
             return
         }
         guard content.count <= 10_000 else {
-            errorMessage = HomeImportError.tooLong.localizedDescription
+            errorMessage = HomeImportError.tooLong(limit: 10_000).localizedDescription
             return
         }
         showsContentSheet = false
@@ -333,7 +339,15 @@ struct HomeView: View {
 }
 
 private enum HomeAction: String, CaseIterable, Identifiable {
-    case understandImage, analyzeDocument, askAI, summarize, rewrite, extract
+    case understandImage, analyzeDocument, askAI, summarize, rewrite, extract, createImage
+
+    static var tools: [HomeAction] {
+        allCases.filter { action in
+            guard action == .createImage else { return action != .askAI }
+            guard #available(iOS 18.1, *) else { return false }
+            return CreateImageView.isOffered
+        }
+    }
 
     var id: String { rawValue }
     var title: String {
@@ -344,6 +358,7 @@ private enum HomeAction: String, CaseIterable, Identifiable {
         case .understandImage: String(localized: "Read Image Text")
         case .analyzeDocument: String(localized: "Analyze Document")
         case .askAI: String(localized: "Ask AI")
+        case .createImage: String(localized: "Create Image")
         }
     }
     var subtitle: String {
@@ -354,6 +369,7 @@ private enum HomeAction: String, CaseIterable, Identifiable {
         case .understandImage: String(localized: "Extract text from images and photos")
         case .analyzeDocument: String(localized: "Summarize and analyze your documents")
         case .askAI: String(localized: "Chat with your local model")
+        case .createImage: String(localized: "Make a picture from a description")
         }
     }
     var symbol: String {
@@ -364,6 +380,7 @@ private enum HomeAction: String, CaseIterable, Identifiable {
         case .understandImage: "photo"
         case .analyzeDocument: "doc.text"
         case .askAI: "bubble.left"
+        case .createImage: "paintbrush"
         }
     }
     var tint: Color { AppPalette.accent }

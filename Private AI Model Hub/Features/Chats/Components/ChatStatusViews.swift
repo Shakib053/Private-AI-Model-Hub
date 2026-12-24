@@ -99,17 +99,19 @@ struct ChatErrorView: View {
 }
 
 struct ChatConversationEmptyState: View {
+    let assistant: ChatAssistant
+
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: "sparkles")
+            Image(systemName: assistant.symbol)
                 .font(.title.weight(.medium))
                 .foregroundStyle(AppPalette.accent)
                 .frame(width: 64, height: 64)
                 .background(AppPalette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 19))
                 .accessibilityHidden(true)
-            Text("How can I help?")
+            Text(assistant == .general ? String(localized: "How can I help?") : assistant.name)
                 .font(.title2.bold())
-            Text("Start a conversation. You can revisit it in History.")
+            Text(assistant == .general ? String(localized: "Start a conversation. You can revisit it in History.") : assistant.summary)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }

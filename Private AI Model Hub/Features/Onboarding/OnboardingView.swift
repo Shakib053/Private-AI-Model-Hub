@@ -25,7 +25,7 @@ struct OnboardingView: View {
         var title: LocalizedStringKey {
             switch self {
             case .welcome: "Meet AI that stays with you."
-            case .privacy: "Your data stays on your phone."
+            case .privacy: "Your chats stay on your phone."
             case .model: "Choose your first AI model."
             case .ready: "Your AI journey starts here."
             }
