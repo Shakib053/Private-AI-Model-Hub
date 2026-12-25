@@ -28,8 +28,11 @@ See the workspace, on-device chat, and model catalog, then explore the built-in 
 
 ## Features
 
-- **Chat:** Stream responses, continue saved conversations, regenerate a response, and switch between available models.
-- **Task workspace:** Summarize or rewrite text, extract dates and action items, read text from photos, and analyze PDF, TXT, or Markdown files. Save useful results for later.
+- **Chat:** Stream and stop responses, continue saved conversations, regenerate or listen to a response, share a conversation, and switch between available models. Replies show formatted text, lists, tables, and code.
+- **Assistants:** Pick a writing, study, coding, or ideas assistant for a chat, or write your own instructions.
+- **Task workspace:** Summarize or rewrite text, extract dates and action items, read text from photos, and analyze PDF, TXT, or Markdown files. Summaries and document questions work on text of up to 60,000 characters. Save useful results for later.
+- **Create Image:** Make pictures from a description with Apple's Image Playground (iOS 18.1 or later with Apple Intelligence). On iOS 27 or later, Apple makes the pictures on its Private Cloud Compute servers, not on the device.
+- **Shortcuts:** Summarize or rewrite text from Siri, Spotlight, or the Shortcuts app (iOS 26 or later with Apple Intelligence).
 - **History:** Search saved conversations and task results; rename, pin, or delete conversations.
 - **Model catalog:** Choose from Qwen 3 0.6B, Gemma 3 1B, and Llama 3.2 1B 4-bit MLX models on physical devices. Track downloads and retry failed loads.
 - **On-device options:** Use Apple Foundation Models when available, or select a downloaded MLX model as the default for new chats.
@@ -98,11 +101,11 @@ The simulator does not run the app's physical-device MLX inference path. Chat wo
 
 ### Data and model downloads
 
-Conversations and saved task results are kept in the app's local storage. MLX model downloads require a network connection and use device storage. Review the model details in the app for the license that applies to each model.
+Conversations, saved task results, and created images are kept in the app's local storage. Create Image is the one AI feature that can send content off the device: on iOS 27 or later, the description and any picture you add go to Apple's servers. MLX model downloads require a network connection and use device storage. Review the model details in the app for the license that applies to each model.
 
 ## Localization
 
-The app uses Apple's native String Catalogs. `Private AI Model Hub/Localizable.xcstrings` contains app text, and `Private AI Model Hub/InfoPlist.xcstrings` contains the camera permission description. English is the source language. Additional languages can be added in Xcode's catalog editor; no localization package or custom language manager is required.
+The app uses Apple's native String Catalogs. `Private AI Model Hub/Localizable.xcstrings` contains app text, and `Private AI Model Hub/InfoPlist.xcstrings` contains the camera and photo library permission descriptions. English is the source language. Additional languages can be added in Xcode's catalog editor; no localization package or custom language manager is required.
 
 To add a language, open each catalog in Xcode, click **+** in the language sidebar, select the language, and enter its translations. Build in Xcode to update extracted strings. For command-line extraction, use `xcodebuild -exportLocalizations -project "Private AI Model Hub.xcodeproj" -localizationPath /tmp/Private-AI-Model-Hub-localizations -exportLanguage en CODE_SIGNING_ALLOWED=NO`. Test using **Product > Scheme > Edit Scheme > Run > Options > App Language**, including the double-length and right-to-left pseudolanguages for layout checks. The app uses the user's system or per-app language preference when translations are available.
 

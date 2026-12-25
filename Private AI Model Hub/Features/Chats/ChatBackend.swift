@@ -61,26 +61,57 @@ struct FoundationChatBackend: ChatBackend {
                     let (prompt, usage) = try await selectContext(for: request)
                     continuation.yield(.context(usage))
                     var previous = ""
-                    let options = GenerationOptions(maximumResponseTokens: min(1_024, usage.windowTokens - usage.inputTokens - 128))
+                    let options = GenerationOptions(
+                        maximumResponseTokens: min(request.maxTokens, 1_024, usage.windowTokens - usage.inputTokens - 128)
+                    )
                     for try await partial in session.streamResponse(to: prompt, options: options) {
                         let content = partial.content
-                        let delta = String(content.dropFirst(previous.count))
+                        // Scalars, because an emoji such as a flag can arrive in two halves.
+                        let delta = String(content.unicodeScalars.dropFirst(previous.unicodeScalars.count))
                         if !delta.isEmpty { continuation.yield(.chunk(delta)) }
                         previous = content
                     }
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: error)
+                    continuation.finish(throwing: Self.backendError(for: error))
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
+    /// The token estimate used before iOS 26.4 runs low for some languages, so the
+    /// system can still reject a prompt that looked short enough.
+    static func backendError(for error: Error) -> Error {
+        // Xcode 26 does not have the iOS 27 error type.
+        #if compiler(>=6.4)
+        if #available(iOS 27, *), let error = error as? LanguageModelError {
+            switch error {
+            case .contextSizeExceeded: return ChatBackendError.promptTooLong
+            case .guardrailViolation, .refusal: return ChatBackendError.refused
+            default: return error
+            }
+        }
+        #endif
+        switch error as? LanguageModelSession.GenerationError {
+        case .exceededContextWindowSize: return ChatBackendError.promptTooLong
+        case .guardrailViolation, .refusal: return ChatBackendError.refused
+        default: return error
+        }
+    }
+
+    /// The first read after launch can report 0 while the system model is still starting.
+    private func contextWindow(of model: SystemLanguageModel) async throws -> Int {
+        for _ in 0..<5 {
+            if model.contextSize > 256 { return model.contextSize }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return 4_096
+    }
+
     private func selectContext(for request: ChatRequest) async throws -> (String, ChatContextUsage) {
         let model = SystemLanguageModel.default
-        let window = model.contextSize
-        guard window > 256 else { throw ChatBackendError.invalidFoundationContext }
+        let window = try await contextWindow(of: model)
         let reserve = min(1_024, window / 4) + 128
         var history: [ChatMessage] = []
         var candidate = request.history.count
@@ -99,7 +130,8 @@ struct FoundationChatBackend: ChatBackend {
             }
             return (prompt.count + 2) / 3
         }
-        var inputCount = try await count(formattedPrompt([]))
+        let instructionCount = try await count(request.systemPrompt)
+        var inputCount = try await count(formattedPrompt([])) + instructionCount
         guard inputCount + reserve <= window else {
             if request.prompt.utf8.count + reserve <= window {
                 throw ChatBackendError.invalidFoundationContext
@@ -109,13 +141,12 @@ struct FoundationChatBackend: ChatBackend {
         while candidate >= 2 {
             guard request.history[candidate - 2].role == .user,
                   request.history[candidate - 1].role == .assistant,
-                  !request.history[candidate - 1].isInterrupted,
                   !request.history[candidate - 1].text.isEmpty else {
                 candidate -= 1
                 continue
             }
             let next = Array(request.history[(candidate - 2)...(candidate - 1)]) + history
-            let nextCount = try await count(formattedPrompt(next))
+            let nextCount = try await count(formattedPrompt(next)) + instructionCount
             guard nextCount + reserve <= window else { break }
             history = next
             inputCount = nextCount
@@ -235,7 +266,6 @@ final class LocalMLXChatBackend: ChatBackend {
         while candidate >= 2 {
             guard request.history[candidate - 2].role == .user,
                   request.history[candidate - 1].role == .assistant,
-                  !request.history[candidate - 1].isInterrupted,
                   !request.history[candidate - 1].text.isEmpty else {
                 candidate -= 1
                 continue

@@ -12,7 +12,10 @@ struct SettingsView: View {
                     Label("Data & privacy", systemImage: "lock.shield")
                         .font(.title3.bold())
                         .foregroundStyle(AppPalette.accent)
-                    Text("With an on-device model, prompts and results are processed on this device. Task results enter History when you choose Save.")
+                    Text("Chat and text tools run on this device. On iOS 27 or later, Create Image sends your description and any picture you add to Apple’s servers.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text("Task results enter History when you choose Save.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }

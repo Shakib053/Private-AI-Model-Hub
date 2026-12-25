@@ -3,6 +3,7 @@ import Foundation
 enum ChatBackendError: LocalizedError, Equatable {
     case emptyResponse
     case promptTooLong
+    case refused
     case invalidFoundationContext
     case simulatedLocalModelLoadFailure
 
@@ -12,6 +13,8 @@ enum ChatBackendError: LocalizedError, Equatable {
             return String(localized: "The model returned an empty response.")
         case .promptTooLong:
             return String(localized: "This message is too long for the selected model. Shorten it and try again.")
+        case .refused:
+            return String(localized: "The model declined this content. Try different wording or another source.")
         case .invalidFoundationContext:
             return String(localized: "Apple Foundation Models could not determine the available context. Try again.")
         case .simulatedLocalModelLoadFailure:
@@ -72,6 +75,7 @@ enum SimulatorDownloadScenario: String, CaseIterable, Identifiable {
 
 struct ChatMessage: Identifiable, Equatable {
     static let safetyModelID = "safety-filter"
+    static let errorModelID = "error"
 
     let id: UUID
     let role: Role
@@ -109,7 +113,7 @@ extension ChatMessage {
     /// Short label naming the model that produced this assistant message.
     /// Nil for user messages and legacy messages with no recorded model.
     var modelDisplayName: String? {
-        guard role == .assistant, !modelID.isEmpty else { return nil }
+        guard role == .assistant, !modelID.isEmpty, !isErrorResponse else { return nil }
         if modelID == Self.safetyModelID {
             return String(localized: "Safety filter")
         }
@@ -124,6 +128,33 @@ extension ChatMessage {
 
     var isSafetyResponse: Bool {
         modelID == Self.safetyModelID
+    }
+
+    var isErrorResponse: Bool {
+        modelID == Self.errorModelID
+    }
+}
+
+extension [ChatMessage] {
+    /// Completed turns that are safe to send back to a model. A blocked prompt and
+    /// its refusal, failed replies, and unanswered prompts stay in the transcript only.
+    var modelHistory: [ChatMessage] {
+        var history: [ChatMessage] = []
+        for (prompt, reply) in zip(self, dropFirst())
+        where prompt.role == .user && reply.role == .assistant
+            && !reply.isSafetyResponse && !reply.isErrorResponse && !reply.text.isEmpty {
+            history += [prompt, reply]
+        }
+        return history
+    }
+
+    /// Markdown for sharing. Leaves out errors, blocked prompts, and unanswered messages.
+    func transcript(title: String) -> String {
+        let turns = modelHistory.map { message in
+            let speaker = message.role == .user ? String(localized: "You") : String(localized: "Assistant")
+            return "**\(speaker)**\n\n\(message.text)"
+        }
+        return (["# \(title)"] + turns).joined(separator: "\n\n")
     }
 }
 

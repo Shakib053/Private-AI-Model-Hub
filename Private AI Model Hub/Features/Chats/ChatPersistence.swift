@@ -10,6 +10,10 @@ final class Conversation {
     var modelID: String
     var backendModeRawValue: String
     var isPinned: Bool = false
+    /// Role chosen for this chat. Empty for the general assistant and for chats
+    /// saved before this field existed.
+    var assistantID: String = ""
+    var customInstructions: String = ""
 
     @Relationship(deleteRule: .cascade, inverse: \PersistedMessage.conversation)
     var messages: [PersistedMessage]

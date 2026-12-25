@@ -37,6 +37,18 @@
           }
         }
       }
+    },
+    "NSPhotoLibraryAddUsageDescription" : {
+      "comment" : "Photo library permission explanation shown by iOS when saving a created image.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save images you create to your photo library."
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

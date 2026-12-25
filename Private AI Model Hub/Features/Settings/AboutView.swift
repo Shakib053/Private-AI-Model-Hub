@@ -27,6 +27,8 @@ struct AboutView: View {
             Section("About the app") {
                 Text("Chat with AI, work with text and documents, and save useful results. On supported devices, Apple Foundation Models or downloaded MLX models keep your work on your device.")
                     .foregroundStyle(.secondary)
+                Text("Create Image is the exception. It uses Apple’s Image Playground, which may use Apple’s servers.")
+                    .foregroundStyle(.secondary)
             }
 
             Section("Details") {

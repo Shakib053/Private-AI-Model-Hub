@@ -32,6 +32,7 @@ final class ChatViewModel {
     var promptError: String?
     var rejectedPrompt: String?
     var contextUsage: ChatContextUsage?
+    private(set) var assistant = ChatAssistant.general
     private(set) var loadedModelID: String?
 
     var loadingTitle: String {
@@ -78,6 +79,10 @@ final class ChatViewModel {
     private var modelContext: SwiftData.ModelContext?
     private let conversationID: UUID?
     private var conversation: Conversation?
+    /// Last stored copy of each message. Only differences are written, so a chat
+    /// reopened while an earlier screen still streams cannot overwrite its reply.
+    private var storedMessages: [UUID: ChatMessage] = [:]
+    private var removedMessageIDs: Set<UUID> = []
 
     init(conversationID: UUID? = nil) {
         self.conversationID = conversationID
@@ -380,6 +385,12 @@ final class ChatViewModel {
         return true
     }
 
+    /// Only cancels. The response task keeps the partial text and clears `isSending`
+    /// itself, so a fast second tap cannot start an overlapping reply.
+    func stopResponse() {
+        responseTask?.cancel()
+    }
+
     private func appendSafetyResponse(for prompt: String, category: ChatSafetyCategory) {
         messages.append(ChatMessage(role: .user, text: prompt))
         messages.append(
@@ -403,7 +414,7 @@ final class ChatViewModel {
 
         if case .blocked(let category) = ChatSafetyGate.evaluate(lastUserMessage.text) {
             if messages.last?.role == .assistant {
-                messages.removeLast()
+                removeLastMessage()
             }
             messages.append(
                 ChatMessage(
@@ -416,15 +427,17 @@ final class ChatViewModel {
             return true
         }
 
+        var replacedReply: ChatMessage?
         if messages.last?.role == .assistant {
-            messages.removeLast()
+            replacedReply = messages.last
+            removeLastMessage()
         }
         isSending = true
         contextUsage = nil
         messages.append(ChatMessage(role: .assistant, text: "", modelID: assistantModelID))
         persistMessages(force: true)
         responseTask = Task { [weak self] in
-            await self?.generateResponse(for: lastUserMessage.text, using: backend, isRegeneration: true)
+            await self?.generateResponse(for: lastUserMessage.text, using: backend, replacing: replacedReply, isRegeneration: true)
         }
         return true
     }
@@ -432,6 +445,7 @@ final class ChatViewModel {
     private func generateResponse(
         for prompt: String,
         using backend: any ChatBackend,
+        replacing replacedReply: ChatMessage? = nil,
         isRegeneration: Bool = false
     ) async {
         defer { finishStreaming() }
@@ -442,7 +456,8 @@ final class ChatViewModel {
             if priorMessages.last?.role == .user { priorMessages.removeLast() }
             let request = ChatRequest(
                 prompt: prompt,
-                history: priorMessages,
+                systemPrompt: assistant.instructions,
+                history: priorMessages.modelHistory,
                 contextWindowTokens: backendMode == .local ? currentModel.contextWindowTokens : nil
             )
             streamedResponseText = ""
@@ -453,12 +468,17 @@ final class ChatViewModel {
         } catch {
             cancelPendingStreamFlush()
             if error is CancellationError || Task.isCancelled {
-                handleStreamCancellation()
+                handleStreamCancellation(of: prompt, replacing: replacedReply, isRegeneration: isRegeneration)
+            } else if let replacedReply {
+                restore(replacedReply)
+                promptError = error.localizedDescription
             } else if let backendError = error as? ChatBackendError,
                       backendError == .promptTooLong || backendError == .invalidFoundationContext {
-                messages.removeLast()
-                if !isRegeneration { messages.removeLast() }
-                rejectedPrompt = prompt
+                removeLastMessage()
+                if !isRegeneration {
+                    removeLastMessage()
+                    rejectedPrompt = prompt
+                }
                 promptError = backendError.localizedDescription
                 if messages.isEmpty {
                     deleteConversation()
@@ -467,6 +487,7 @@ final class ChatViewModel {
                 }
             } else if let lastIndex = messages.indices.last {
                 messages[lastIndex].text = String(localized: "Error: \(error.localizedDescription)")
+                messages[lastIndex].modelID = ChatMessage.errorModelID
             }
         }
     }
@@ -493,6 +514,9 @@ final class ChatViewModel {
             }
         }
 
+        // A cancelled AsyncThrowingStream ends without throwing, which would
+        // otherwise store a stopped reply as a finished one.
+        try Task.checkCancellation()
         cancelPendingStreamFlush()
         let remainingText = responseStreamFilter.finish()
         if !remainingText.isEmpty {
@@ -524,24 +548,46 @@ final class ChatViewModel {
         }
     }
 
-    /// A cancelled stream (e.g. the user switching models mid-generation) keeps
-    /// whatever partial text already arrived, marked as interrupted so the UI can
-    /// offer regeneration. An empty placeholder is dropped instead of persisted.
-    private func handleStreamCancellation() {
-        _ = responseStreamFilter.finish()
+    /// A cancelled stream (Stop, or switching models mid-generation) keeps whatever
+    /// partial text already arrived, marked as interrupted so the UI can offer
+    /// regeneration. With no text yet, the chat returns to how it was before sending.
+    private func handleStreamCancellation(of prompt: String, replacing replacedReply: ChatMessage?, isRegeneration: Bool) {
+        appendStreamedChunk(responseStreamFilter.finish())
         flushStreamedTextNow()
-        cancelPendingStreamFlush()
         guard let lastIndex = messages.indices.last,
               messages[lastIndex].role == .assistant else { return }
-        if messages[lastIndex].text.isEmpty {
-            messages.removeLast()
-        } else {
+        guard messages[lastIndex].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             messages[lastIndex].isInterrupted = true
+            return
+        }
+        if let replacedReply {
+            restore(replacedReply)
+        } else if isRegeneration {
+            removeLastMessage()
+        } else {
+            removeLastMessage()
+            removeLastMessage()
+            rejectedPrompt = prompt
+            contextUsage = nil
+            if messages.isEmpty { deleteConversation() }
         }
     }
 }
 
 private extension ChatViewModel {
+    func removeLastMessage() {
+        guard let message = messages.popLast() else { return }
+        removedMessageIDs.insert(message.id)
+        storedMessages[message.id] = nil
+    }
+
+    /// Swaps an unfinished regeneration for the reply it was going to replace.
+    func restore(_ reply: ChatMessage) {
+        removeLastMessage()
+        removedMessageIDs.remove(reply.id)
+        messages.append(reply)
+    }
+
     /// Tokens arrive faster than the UI can re-layout comfortably; pushing each one
     /// straight into `messages` thrashes SwiftUI and SwiftData. Batching updates to
     /// ~20 per second keeps streaming smooth instead of flickering.
@@ -581,6 +627,19 @@ private extension ChatViewModel {
 }
 
 extension ChatViewModel {
+    /// A new chat has no stored conversation yet; `ensureConversation` records the choice.
+    func selectAssistant(_ newAssistant: ChatAssistant) {
+        assistant = newAssistant
+        guard let conversation else { return }
+        record(newAssistant, in: conversation)
+        saveContext()
+    }
+
+    private func record(_ assistant: ChatAssistant, in conversation: Conversation) {
+        conversation.assistantID = assistant.id
+        conversation.customInstructions = assistant.id == ChatAssistant.customID ? assistant.instructions : ""
+    }
+
     func renameConversation(to title: String) {
         let cleanedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanedTitle.isEmpty, let conversation else { return }
@@ -631,23 +690,24 @@ extension ChatViewModel {
             modelID: currentModelID,
             backendMode: backendMode
         )
+        record(assistant, in: newConversation)
         modelContext.insert(newConversation)
         conversation = newConversation
     }
 
     private func persistMessages(force: Bool = false) {
-        guard let conversation else { return }
+        // History can delete this conversation while a reply is still streaming.
+        guard let conversation, conversation.modelContext != nil else { return }
         conversation.modelID = currentModelID
         conversation.backendMode = backendMode
         conversation.updatedAt = .now
 
-        let currentIDs = Set(messages.map(\.id))
-        for persistedMessage in conversation.messages where !currentIDs.contains(persistedMessage.id) {
+        for persistedMessage in conversation.messages where removedMessageIDs.contains(persistedMessage.id) {
             modelContext?.delete(persistedMessage)
         }
 
         var persistedByID = Dictionary(uniqueKeysWithValues: conversation.messages.map { ($0.id, $0) })
-        for (index, message) in messages.enumerated() {
+        for (index, message) in messages.enumerated() where storedMessages[message.id] != message {
             if let persistedMessage = persistedByID[message.id] {
                 persistedMessage.text = message.text
                 persistedMessage.orderIndex = index
@@ -670,6 +730,7 @@ extension ChatViewModel {
                 conversation.messages.append(persistedMessage)
                 persistedByID[message.id] = persistedMessage
             }
+            storedMessages[message.id] = message
         }
         let shouldSave = force || Date.now.timeIntervalSince(lastPersistenceDate) >= 0.25
         if shouldSave {
@@ -705,6 +766,10 @@ extension ChatViewModel {
         do {
             if let savedConversation = try context.fetch(descriptor).first {
                 conversation = savedConversation
+                assistant = .resolve(
+                    id: savedConversation.assistantID,
+                    customInstructions: savedConversation.customInstructions
+                )
                 let loadedMessages = savedConversation.orderedMessages.map {
                     ChatMessage(
                         id: $0.id,
@@ -717,6 +782,7 @@ extension ChatViewModel {
                     )
                 }
                 messages = loadedMessages
+                storedMessages = Dictionary(uniqueKeysWithValues: loadedMessages.map { ($0.id, $0) })
             }
         } catch {
             persistenceError = String(localized: "Could not load this conversation: \(error.localizedDescription)")

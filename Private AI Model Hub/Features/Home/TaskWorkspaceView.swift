@@ -178,6 +178,7 @@ struct TaskWorkspaceView: View {
     @State private var result = ""
     @State private var errorMessage: String?
     @State private var isWorking = false
+    @State private var progress = WorkspaceProgress.working
     @State private var isImporting = false
     @State private var showsFileImporter = false
     @State private var showsSource = false
@@ -233,7 +234,7 @@ struct TaskWorkspaceView: View {
             }
         }
         .onDisappear {
-            task?.cancel()
+            stopRun()
             documentImportTask?.cancel()
             imageImportTask?.cancel()
             isImporting = false
@@ -250,7 +251,7 @@ struct TaskWorkspaceView: View {
             isImporting = true
             documentImportTask = Task {
                 do {
-                    let imported = try await HomeContentExtractor.document(from: url)
+                    let imported = try await HomeContentExtractor.document(from: url, limit: WorkspaceRunner.longTextLimit)
                     try Task.checkCancellation()
                     text = imported
                     sourceTitle = url.lastPathComponent
@@ -500,9 +501,11 @@ private extension TaskWorkspaceView {
 
     private var canRun: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !isImporting && appState.hasUsableDefaultModel
+            && !isTooLong && !isImporting && appState.hasUsableDefaultModel
             && (input.action != .extract || !extractionCategories.isEmpty)
     }
+
+    private var isTooLong: Bool { text.count > WorkspaceRunner.longTextLimit }
 
     private var sourceTextHeading: some View {
         HStack {
@@ -523,9 +526,14 @@ private extension TaskWorkspaceView {
     }
 
     private var wordCount: some View {
-        Text("\(text.split(whereSeparator: \.isWhitespace).count.formatted()) words")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+        Group {
+            if isTooLong {
+                Text("Shorten the text to \(WorkspaceRunner.longTextLimit.formatted()) characters.").foregroundStyle(.red)
+            } else {
+                Text("\(text.split(whereSeparator: \.isWhitespace).count.formatted()) words").foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
     }
 
     private var workspaceHeader: some View {
@@ -822,8 +830,8 @@ private extension TaskWorkspaceView {
 
     private var workingSection: some View {
         VStack(spacing: 20) {
-            ProgressView("Working on your content…")
-            Button("Stop") { task?.cancel(); isWorking = false }
+            ProgressView(progress.title)
+            Button("Stop", action: stopRun)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 60)
@@ -833,7 +841,7 @@ private extension TaskWorkspaceView {
         VStack(alignment: .leading, spacing: 16) {
             Label("Result ready", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-            Text(result).textSelection(.enabled)
+            MarkdownText(text: result)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
                 .appCard(cornerRadius: 16)
@@ -854,50 +862,51 @@ private extension TaskWorkspaceView {
     private func run() {
         let source = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty, input.action != .extract || !extractionCategories.isEmpty else { return }
-        let requestPrompt = prompt(for: source)
         errorMessage = nil
-        isWorking = true
+        progress = .working
+        setWorking(true)
         task = Task { @MainActor in
             do {
-                let backend: any ChatBackend
-                if #available(iOS 26, *), appState.usesFoundationModel {
-                    backend = FoundationChatBackend()
+                let runner = try await WorkspaceRunner.current(for: appState)
+                let answer = if input.action == .summarize || input.action == .analyzeDocument {
+                    try await runner.answer(about: source, goal: notesGoal, prompt: prompt(for:)) { progress = $0 }
                 } else {
-                    #if targetEnvironment(simulator)
-                    throw WorkspaceError.unavailable
-                    #else
-                    guard appState.downloadedModelIDs.contains(appState.activeModelID) else { throw WorkspaceError.unavailable }
-                    let model = try await MLXModelLoader.load(configuration: appState.activeModel.configuration, progressHandler: { _ in })
-                    try Task.checkCancellation()
-                    backend = LocalMLXChatBackend(model: model)
-                    #endif
+                    try await runner.answer(to: prompt(for: source))
                 }
-                let request = ChatRequest(
-                    prompt: requestPrompt,
-                    contextWindowTokens: appState.activeModel.contextWindowTokens,
-                    enablesThinking: false
-                )
-                var output = ""
-                for try await event in backend.streamResponse(for: request) {
-                    try Task.checkCancellation()
-                    if case .chunk(let chunk) = event { output += chunk }
-                }
-                let finalAnswer = ChatResponseSanitizer.extractingFinalAnswer(from: output)
-                guard !finalAnswer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WorkspaceError.emptyResult }
-                result = finalAnswer
-            } catch is CancellationError {
-                // The input stays available when generation is stopped.
+                try Task.checkCancellation()
+                result = answer
             } catch {
+                // The input stays available when generation is stopped, and a new run may have started.
+                guard !Task.isCancelled else { return }
                 errorMessage = error.localizedDescription
             }
-            isWorking = false
+            setWorking(false)
         }
+    }
+
+    private func stopRun() {
+        task?.cancel()
+        setWorking(false)
+    }
+
+    private func setWorking(_ working: Bool) {
+        isWorking = working
+        // A long document takes a while, and a locked screen would interrupt it.
+        UIApplication.shared.isIdleTimerDisabled = working
+    }
+
+    private var notesGoal: String {
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard input.action == .analyzeDocument, !question.isEmpty else { return "summarize the document" }
+        return "answer this question: \(question)"
     }
 
     private func prompt(for source: String) -> String {
         let instruction: String
         switch input.action {
-        case .summarize: instruction = "Summarize the essential points. Length: \(detail)."
+        case .summarize:
+            instruction = "Summarize the essential points. "
+                + (detail == "Short" ? "Write at most 6 short bullets and nothing else." : "Write a full summary in at most 15 bullets grouped under short headings.")
         case .rewrite: instruction = "Rewrite clearly, preserving meaning. Tone: \(tone). Length: \(detail)."
         case .extract:
             let categories = ExtractionCategory.allCases
@@ -937,17 +946,6 @@ private extension TaskWorkspaceView {
         } catch {
             modelContext.delete(item)
             errorMessage = String(localized: "Couldn’t save this result: \(error.localizedDescription)")
-        }
-    }
-}
-
-private enum WorkspaceError: LocalizedError {
-    case unavailable, emptyResult
-
-    var errorDescription: String? {
-        switch self {
-        case .unavailable: String(localized: "Local AI isn’t ready. Enable Apple Intelligence or download a local model in Settings.")
-        case .emptyResult: String(localized: "No result was generated. Try again.")
         }
     }
 }
