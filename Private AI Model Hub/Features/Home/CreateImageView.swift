@@ -215,11 +215,23 @@ private struct CreatedImageTile: View {
 @available(iOS 18.1, *)
 private struct AppleStylesOnly: ViewModifier {
     func body(content: Content) -> some View {
+        // Xcode 26 does not have the iOS 27 `any` style.
+        #if compiler(>=6.4)
         if #available(iOS 27, *) {
             content
                 .imagePlaygroundGenerationStyle(.any, in: [.any, .animation, .illustration, .sketch])
                 .imagePlaygroundOptions(options)
-        } else if #available(iOS 26.4, *) {
+        } else {
+            namedStyles(content)
+        }
+        #else
+        namedStyles(content)
+        #endif
+    }
+
+    @ViewBuilder
+    private func namedStyles(_ content: Content) -> some View {
+        if #available(iOS 26.4, *) {
             content
                 .imagePlaygroundGenerationStyle(.animation, in: [.animation, .illustration, .sketch])
                 .imagePlaygroundOptions(options)

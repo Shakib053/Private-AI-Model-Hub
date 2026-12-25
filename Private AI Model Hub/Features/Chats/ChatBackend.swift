@@ -83,6 +83,8 @@ struct FoundationChatBackend: ChatBackend {
     /// The token estimate used before iOS 26.4 runs low for some languages, so the
     /// system can still reject a prompt that looked short enough.
     static func backendError(for error: Error) -> Error {
+        // Xcode 26 does not have the iOS 27 error type.
+        #if compiler(>=6.4)
         if #available(iOS 27, *), let error = error as? LanguageModelError {
             switch error {
             case .contextSizeExceeded: return ChatBackendError.promptTooLong
@@ -90,6 +92,7 @@ struct FoundationChatBackend: ChatBackend {
             default: return error
             }
         }
+        #endif
         switch error as? LanguageModelSession.GenerationError {
         case .exceededContextWindowSize: return ChatBackendError.promptTooLong
         case .guardrailViolation, .refusal: return ChatBackendError.refused
