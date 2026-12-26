@@ -7,14 +7,11 @@
 
 import Foundation
 import FoundationModels
-import HuggingFace
 import Observation
 import SwiftData
 import MLX
-import MLXHuggingFace
 import MLXLMCommon
 import MLXLLM
-import Tokenizers
 import OSLog
 
 @MainActor
@@ -83,6 +80,8 @@ final class ChatViewModel {
     /// reopened while an earlier screen still streams cannot overwrite its reply.
     private var storedMessages: [UUID: ChatMessage] = [:]
     private var removedMessageIDs: Set<UUID> = []
+    /// Replies being written now, with the chat screen that writes each one.
+    private static var replyWriters: [UUID: ChatViewModel] = [:]
 
     init(conversationID: UUID? = nil) {
         self.conversationID = conversationID
@@ -132,6 +131,9 @@ final class ChatViewModel {
         #endif
 
         loadConversationIfPresent(context: context)
+        if let replyID = messages.last?.id, let writer = Self.replyWriters[replyID], writer !== self {
+            follow(writer, context: context)
+        }
 
         // Continue a stored conversation on the model it was started with when
         // that model is still on the device; otherwise use the app-wide choice.
@@ -267,7 +269,7 @@ final class ChatViewModel {
                 try await self.runSimulatedDownload()
                 self.simulatedDownloadCompleted()
                 #else
-                let container = try await #huggingFaceLoadModelContainer(
+                let container = try await MLXModelLoader.load(
                     configuration: model.configuration,
                     progressHandler: { progress in
                         let fraction = progress.fractionCompleted
@@ -434,6 +436,7 @@ final class ChatViewModel {
         }
         isSending = true
         contextUsage = nil
+        promptError = nil
         messages.append(ChatMessage(role: .assistant, text: "", modelID: assistantModelID))
         persistMessages(force: true)
         responseTask = Task { [weak self] in
@@ -448,7 +451,12 @@ final class ChatViewModel {
         replacing replacedReply: ChatMessage? = nil,
         isRegeneration: Bool = false
     ) async {
-        defer { finishStreaming() }
+        let replyID = messages.last?.id
+        if let replyID { Self.replyWriters[replyID] = self }
+        defer {
+            if let replyID { Self.replyWriters[replyID] = nil }
+            finishStreaming()
+        }
 
         do {
             try Task.checkCancellation()
@@ -467,12 +475,14 @@ final class ChatViewModel {
             try finalizeResponse(promptTokens: usage.promptTokens, completionTokens: usage.completionTokens)
         } catch {
             cancelPendingStreamFlush()
-            if error is CancellationError || Task.isCancelled {
+            let backendError = error as? ChatBackendError
+            if wasStopped(by: error) {
                 handleStreamCancellation(of: prompt, replacing: replacedReply, isRegeneration: isRegeneration)
+                promptError = backendError?.localizedDescription
             } else if let replacedReply {
                 restore(replacedReply)
                 promptError = error.localizedDescription
-            } else if let backendError = error as? ChatBackendError,
+            } else if let backendError,
                       backendError == .promptTooLong || backendError == .invalidFoundationContext {
                 removeLastMessage()
                 if !isRegeneration {
@@ -490,6 +500,10 @@ final class ChatViewModel {
                 messages[lastIndex].modelID = ChatMessage.errorModelID
             }
         }
+    }
+
+    private func wasStopped(by error: Error) -> Bool {
+        error is CancellationError || Task.isCancelled || error as? ChatBackendError == .stoppedInBackground
     }
 
     private func consumeResponseStream(
@@ -756,6 +770,51 @@ extension ChatViewModel {
         }
     }
 
+    /// This chat was reopened while an earlier screen still writes its reply. Shows that
+    /// reply as it grows, passes on a stop, and loads the stored result at the end.
+    private func follow(_ writer: ChatViewModel, context: SwiftData.ModelContext) {
+        isSending = true
+        responseTask = Task { [weak self] in
+            while writer.isSending, !Task.isCancelled {
+                guard let self else { return }
+                self.showProgress(of: writer)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if Task.isCancelled { writer.stopResponse() }
+            await writer.responseTask?.value
+            self?.finishFollowing(writer, context: context)
+        }
+    }
+
+    private func showProgress(of writer: ChatViewModel) {
+        contextUsage = writer.contextUsage
+        guard let reply = writer.messages.last,
+              let lastIndex = messages.indices.last,
+              messages[lastIndex].id == reply.id,
+              messages[lastIndex].text != reply.text else { return }
+        messages[lastIndex].text = reply.text
+    }
+
+    private func finishFollowing(_ writer: ChatViewModel, context: SwiftData.ModelContext) {
+        // Stopping a first reply before any text arrives deletes its conversation.
+        conversation = nil
+        messages = []
+        loadConversationIfPresent(context: context)
+        promptError = writer.promptError
+        rejectedPrompt = writer.rejectedPrompt
+        isSending = false
+        responseTask = nil
+    }
+
+    /// The app was closed before this reply got any text. Marked as stopped, it can be retried.
+    private static func markingUnfinishedReply(_ message: ChatMessage) -> ChatMessage {
+        guard message.role == .assistant, message.text.isEmpty,
+              replyWriters[message.id] == nil else { return message }
+        var message = message
+        message.isInterrupted = true
+        return message
+    }
+
     private func loadConversationIfPresent(context: SwiftData.ModelContext) {
         guard let conversationID else { return }
         var descriptor = FetchDescriptor<Conversation>(
@@ -781,7 +840,7 @@ extension ChatViewModel {
                         completionTokens: $0.completionTokens
                     )
                 }
-                messages = loadedMessages
+                messages = loadedMessages.map(Self.markingUnfinishedReply)
                 storedMessages = Dictionary(uniqueKeysWithValues: loadedMessages.map { ($0.id, $0) })
             }
         } catch {

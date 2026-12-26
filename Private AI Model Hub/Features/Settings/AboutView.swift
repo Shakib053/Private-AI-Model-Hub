@@ -34,11 +34,60 @@ struct AboutView: View {
             Section("Details") {
                 LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0")
             }
+
+            Section("Licenses") {
+                NavigationLink("AI models") { ModelLicensesView() }
+                NavigationLink("Open-source software") { AcknowledgementsView() }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(AppBackground())
         .navigationTitle("About")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+    }
+}
+
+private struct ModelLicensesView: View {
+    var body: some View {
+        List(LocalModel.catalog) { model in
+            VStack(alignment: .leading, spacing: 6) {
+                Text(model.name).font(.headline)
+                ModelLicenseView(model: model)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(AppBackground())
+        .navigationTitle("AI models")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AcknowledgementsView: View {
+    @State private var sections: [String] = []
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 28) {
+                ForEach(sections, id: \.self) { section in
+                    Text(verbatim: section)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 650, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .background(AppBackground())
+        .navigationTitle("Open-source software")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard let url = Bundle.main.url(forResource: "Acknowledgements", withExtension: "txt"),
+                  let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+            sections = text.components(separatedBy: "\n========\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
     }
 }

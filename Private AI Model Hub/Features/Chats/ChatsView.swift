@@ -22,7 +22,7 @@ struct ChatsView: View {
     private var filteredResults: [SavedTaskResult] {
         guard !query.isEmpty else { return savedResults }
         return savedResults.filter {
-            $0.title.localizedCaseInsensitiveContains(query) ||
+            $0.displayTitle.localizedCaseInsensitiveContains(query) ||
             $0.resultText.localizedCaseInsensitiveContains(query) ||
             $0.sourceText.localizedCaseInsensitiveContains(query)
         }
@@ -186,7 +186,7 @@ struct ChatsView: View {
                     HStack {
                         Image(systemName: "bookmark")
                         VStack(alignment: .leading) {
-                            Text(historyMatch(item.title, query: query)).font(.headline)
+                            Text(historyMatch(item.displayTitle, query: query)).font(.headline).lineLimit(2)
                             if !query.isEmpty {
                                 let excerpt = item.resultText.localizedCaseInsensitiveContains(query)
                                     ? item.resultText : item.sourceText

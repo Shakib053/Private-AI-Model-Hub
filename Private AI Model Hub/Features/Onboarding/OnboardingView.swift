@@ -166,6 +166,7 @@ struct OnboardingView: View {
             modelRow(.gemma, description: "Everyday tasks · balanced")
             modelRow(.llama, description: "General-purpose chat")
             note("Model sizes are approximate. Storage and performance vary by model and device.")
+            ModelLicenseView(model: selectedModel)
         case .ready:
             artwork("sparkles", height: 194)
             HStack(spacing: 12) {

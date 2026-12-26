@@ -16,7 +16,7 @@ struct ChatMessageRow: View {
         VStack(alignment: message.role == .assistant ? .leading : .trailing, spacing: 3) {
             HStack {
                 if message.role == .assistant {
-                    bubble
+                    if !isUnfinished { bubble }
                     Spacer(minLength: 24)
                 } else {
                     Spacer(minLength: 24)
@@ -26,6 +26,12 @@ struct ChatMessageRow: View {
 
             if message.role == .assistant, !message.text.isEmpty, !(isSending && isLastMessage) {
                 responseTools
+            }
+
+            if isUnfinished, isLastMessage {
+                Button("Try again", systemImage: "arrow.clockwise", action: regenerate)
+                    .buttonStyle(.bordered)
+                    .disabled(isSending)
             }
 
             if message.isSafetyResponse {
@@ -53,6 +59,11 @@ struct ChatMessageRow: View {
                     .foregroundStyle(.tertiary)
             }
         }
+    }
+
+    /// A stopped reply with no text, for example because the app was closed.
+    private var isUnfinished: Bool {
+        message.role == .assistant && message.isInterrupted && message.text.isEmpty
     }
 
     private var bubble: some View {

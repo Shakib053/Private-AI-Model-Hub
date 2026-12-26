@@ -32,6 +32,22 @@ struct LocalModel: Identifiable, Equatable {
         URL(string: "https://huggingface.co/\(repositoryID)")!
     }
 
+    /// The Llama license asks apps that offer the model to show this name.
+    var licenseBadge: String? {
+        id.hasPrefix("llama") ? "Built with Llama" : nil
+    }
+
+    /// Notices that these licenses ask to pass on to the user, word for word.
+    var licenseNotice: String? {
+        if id.hasPrefix("llama") {
+            return "Llama 3.2 is licensed under the Llama 3.2 Community License, Copyright © Meta Platforms, Inc. All Rights Reserved."
+        }
+        if id == "gemma" {
+            return "Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms."
+        }
+        return nil
+    }
+
     var licenseURL: URL {
         switch id {
         case "qwen", "smollm-135m", "qwen25-05b", "qwen25-15b", "qwen3-17b",
@@ -92,7 +108,7 @@ struct LocalModel: Identifiable, Equatable {
         focus: String(localized: "Quality"),
         provider: "Meta / MLX Community",
         summary: String(localized: "A stronger multilingual assistant for writing, summaries, retrieval, and general conversation."),
-        license: String(localized: "Llama 3.2 Community License. Include the required Llama attribution and usage notice."),
+        license: String(localized: "Llama 3.2 Community License."),
         colors: [.orange, .pink],
         configuration: LLMRegistry.llama3_2_1B_4bit,
         contextWindowTokens: 131072

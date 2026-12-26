@@ -18,7 +18,7 @@ struct SavedTaskResultView: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .navigationTitle(item.title)
+        .navigationTitle(item.displayTitle)
         .mainTabBar()
         .background(AppPalette.background)
         .sheet(isPresented: $showsSource) {

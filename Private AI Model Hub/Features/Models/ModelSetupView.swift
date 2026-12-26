@@ -43,6 +43,10 @@ struct ModelSetupView: View {
                     }
                 }
 
+                Section("License") {
+                    ModelLicenseView(model: selectedModel)
+                }
+
                 if appState.downloadingModelID != nil {
                     Section("Downloading") {
                         ProgressView(value: appState.downloadProgress) {

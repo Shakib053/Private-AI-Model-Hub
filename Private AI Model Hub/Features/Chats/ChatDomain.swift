@@ -4,6 +4,7 @@ enum ChatBackendError: LocalizedError, Equatable {
     case emptyResponse
     case promptTooLong
     case refused
+    case stoppedInBackground
     case invalidFoundationContext
     case simulatedLocalModelLoadFailure
 
@@ -15,6 +16,8 @@ enum ChatBackendError: LocalizedError, Equatable {
             return String(localized: "This message is too long for the selected model. Shorten it and try again.")
         case .refused:
             return String(localized: "The model declined this content. Try different wording or another source.")
+        case .stoppedInBackground:
+            return String(localized: "Downloaded models can’t run while the app is in the background. Keep the app open and try again.")
         case .invalidFoundationContext:
             return String(localized: "Apple Foundation Models could not determine the available context. Try again.")
         case .simulatedLocalModelLoadFailure:
