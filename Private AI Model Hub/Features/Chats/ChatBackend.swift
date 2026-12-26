@@ -202,11 +202,15 @@ final class LocalMLXChatBackend: ChatBackend {
 
     func streamResponse(for request: ChatRequest) -> ChatTextStream {
         return AsyncThrowingStream { continuation in
+            let reply = LocalModelActivity.Reply()
             let task = Task {
                 do {
                     let (history, usage) = try await selectContext(for: request)
                     continuation.yield(.context(usage))
                     let window = usage.windowTokens
+                    let promptTokens = try await self.model.perform { _, tokenizer in
+                        tokenizer.encode(text: request.prompt).count
+                    }
                     let session = ChatSession(
                         self.model,
                         instructions: request.systemPrompt,
@@ -217,14 +221,8 @@ final class LocalMLXChatBackend: ChatBackend {
                         ),
                         additionalContext: ["enable_thinking": request.enablesThinking]
                     )
-                    let promptTokens = try await self.model.perform { _, tokenizer in
-                        tokenizer.encode(text: request.prompt).count
-                    }
-                    var fullResponseText = ""
-                    let stream = session.streamResponse(to: request.prompt)
-                    for try await chunk in stream {
-                        fullResponseText += chunk
-                        continuation.yield(.chunk(chunk))
+                    let fullResponseText = try await write(reply, to: request.prompt, in: session) {
+                        continuation.yield(.chunk($0))
                     }
                     let completionTokens = try await self.model.perform { _, tokenizer in
                         tokenizer.encode(text: fullResponseText).count
@@ -238,10 +236,35 @@ final class LocalMLXChatBackend: ChatBackend {
                     continuation.finish(throwing: error)
                 }
             }
+            reply.task = task
             continuation.onTermination = { _ in
                 task.cancel()
             }
         }
+    }
+
+    private func write(
+        _ reply: LocalModelActivity.Reply,
+        to prompt: String,
+        in session: ChatSession,
+        onChunk: (String) -> Void
+    ) async throws -> String {
+        let activity = LocalModelActivity.shared
+        try activity.begin(reply, session: session)
+        var text = ""
+        do {
+            for try await chunk in session.streamResponse(to: prompt) {
+                text += chunk
+                onChunk(chunk)
+            }
+        } catch {
+            await activity.end(reply)
+            throw error
+        }
+        let wasStopped = reply.wasStopped
+        await activity.end(reply)
+        guard !wasStopped else { throw ChatBackendError.stoppedInBackground }
+        return text
     }
 
     private func selectContext(for request: ChatRequest) async throws -> ([ChatMessage], ChatContextUsage) {

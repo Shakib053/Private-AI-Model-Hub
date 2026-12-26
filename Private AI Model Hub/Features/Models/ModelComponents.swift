@@ -45,6 +45,35 @@ struct ModelMemoryNote: View {
     }
 }
 
+/// The license of a model, shown wherever it can be downloaded.
+struct ModelLicenseView: View {
+    let model: LocalModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let badge = model.licenseBadge {
+                Text(badge)
+                    .font(.headline)
+                    .foregroundStyle(Color.primary)
+            }
+            Text(model.license)
+            if let notice = model.licenseNotice {
+                Text(notice).font(.caption)
+            }
+            Group {
+                Link("Read the license", destination: model.licenseURL)
+                Link("Model page on Hugging Face", destination: model.repositoryURL)
+            }
+            .foregroundStyle(AppPalette.accent)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        // Without this, a tap anywhere in a list row opens a link.
+        .buttonStyle(.borderless)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct ModelDownloadButton: View {
     let action: () -> Void
 

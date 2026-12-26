@@ -161,6 +161,19 @@ final class SavedTaskResult {
         self.resultText = resultText
         createdAt = .now
     }
+
+    /// Pasted text and photos have no name of their own, so their results are named after how
+    /// the source starts.
+    var displayTitle: String {
+        let unnamed = [
+            "", String(localized: "Text"), String(localized: "Camera photo"), String(localized: "Selected image")
+        ]
+        guard unnamed.contains(title) else { return title }
+        let start = sourceText.drop { !$0.isLetter && !$0.isNumber }
+            .prefix { !$0.isNewline }
+            .trimmingCharacters(in: CharacterSet(charactersIn: " \t*_`#"))
+        return start.isEmpty ? String(localized: "Text") : start.truncated(to: 60)
+    }
 }
 
 struct TaskWorkspaceView: View {
@@ -168,6 +181,7 @@ struct TaskWorkspaceView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     let input: WorkspaceInput
+    @State private var hasLoadedInput = false
     @State private var text = ""
     @State private var sourceTitle = ""
     @State private var sourceKind: WorkspaceSourceKind = .text
@@ -226,7 +240,9 @@ struct TaskWorkspaceView: View {
         .background(AppPalette.background)
         .tint(AppPalette.accent)
         .onAppear {
-            if sourceTitle.isEmpty {
+            // Also runs when the user comes back from another tab, which must keep their edits.
+            if !hasLoadedInput {
+                hasLoadedInput = true
                 text = input.text
                 sourceTitle = input.title
                 sourceKind = input.kind
@@ -282,7 +298,7 @@ struct TaskWorkspaceView: View {
         .sheet(isPresented: $showsSource) {
             NavigationStack {
                 ScrollView { Text(text).frame(maxWidth: .infinity, alignment: .leading).padding() }
-                    .navigationTitle(sourceTitle)
+                    .navigationTitle(sourceTitle.isEmpty ? String(localized: "Source") : sourceTitle)
                     .toolbar { Button("Done") { showsSource = false } }
             }
         }

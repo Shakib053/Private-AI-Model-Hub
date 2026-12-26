@@ -38,7 +38,10 @@ struct ModelDetailView: View {
                     "Privacy",
                     text: String(localized: "Prompts and model output stay on this device while a local model is selected.")
                 )
-                detailSection("License", text: model.license)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("License").font(.headline)
+                    ModelLicenseView(model: model)
+                }
 
                 if appState.downloadedModelIDs.contains(model.id) {
                     Button(model.id == appState.activeModelID && !appState.prefersFoundationModel

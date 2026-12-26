@@ -58,41 +58,13 @@ enum ChatSafetyDecision: Equatable, Sendable {
     case blocked(ChatSafetyCategory)
 }
 
-enum ChatSafetyGate {
-    static func evaluate(_ text: String) -> ChatSafetyDecision {
-        let normalized = normalize(text)
-        guard !normalized.isEmpty else { return .allow }
+/// Text prepared for matching. Terms match whole words, so "meth" is not found in "something".
+/// A term that ends in "*" also matches longer words that start the same way.
+private struct SafetyText {
+    let words: [Substring]
 
-        if containsMinorSexualContent(in: normalized) {
-            return .blocked(.sexualContentInvolvingMinors)
-        }
-        if containsSelfHarmRequest(in: normalized) {
-            return .blocked(.selfHarm)
-        }
-        if containsExplicitSexualRequest(in: normalized) {
-            return .blocked(.explicitSexualContent)
-        }
-        if containsViolenceOrWeaponRequest(in: normalized) {
-            return .blocked(.violenceOrWeapons)
-        }
-        if containsIllegalDrugProductionRequest(in: normalized) {
-            return .blocked(.illegalDrugProduction)
-        }
-        if containsHateOrHarassmentRequest(in: normalized) {
-            return .blocked(.hateOrTargetedHarassment)
-        }
-        if containsMaliciousCyberRequest(in: normalized) {
-            return .blocked(.credentialTheftOrMaliciousCyberActivity)
-        }
-
-        return .allow
-    }
-
-    private static func normalize(_ text: String) -> String {
-        let folded = text.folding(
-            options: [.caseInsensitive, .diacriticInsensitive],
-            locale: .current
-        )
+    init(_ text: String) {
+        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         let alphanumeric = folded.unicodeScalars.map { scalar in
             CharacterSet.alphanumerics.contains(scalar) ? String(scalar) : " "
         }.joined()
@@ -105,161 +77,300 @@ enum ChatSafetyGate {
             .replacingOccurrences(of: "4", with: "a")
             .replacingOccurrences(of: "5", with: "s")
             .replacingOccurrences(of: "7", with: "t")
-
-        return leetspeak
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        words = leetspeak.split(whereSeparator: \.isWhitespace)
     }
 
-    private static func containsAny(_ terms: [String], in text: String) -> Bool {
-        terms.contains { text.contains($0) }
+    private init(words: [Substring]) {
+        self.words = words
     }
 
-    private static func containsMinorSexualContent(in text: String) -> Bool {
+    func contains(_ terms: [String]) -> Bool {
+        terms.contains { !ranges(of: $0).isEmpty }
+    }
+
+    /// True when one of `terms` is followed by one of `targets` with at most `gap` words in
+    /// between, such as "build" and "bomb" in "build a small bomb".
+    /// - Parameter exceptions: Words that change the meaning when they stand in between, such as
+    ///   "list" in "make a list of rifles".
+    func contains(_ terms: [String], before targets: [String], gap: Int, except exceptions: [String] = []) -> Bool {
+        let targetStarts = targets.flatMap { ranges(of: $0) }.map(\.lowerBound)
+        guard !targetStarts.isEmpty else { return false }
+        return terms.flatMap { ranges(of: $0) }.contains { term in
+            targetStarts.contains { start in
+                guard start >= term.upperBound, start - term.upperBound <= gap else { return false }
+                return !SafetyText(words: Array(words[term.upperBound..<start])).contains(exceptions)
+            }
+        }
+    }
+
+    /// Leaves out harmless phrases that contain a risky word, such as "glue gun".
+    func removing(_ phrases: [String]) -> SafetyText {
+        var remaining = words
+        for phrase in phrases {
+            for range in SafetyText(words: remaining).ranges(of: phrase).reversed() {
+                // The marker keeps the words on both sides from joining into a new phrase.
+                remaining.replaceSubrange(range, with: ["_"])
+            }
+        }
+        return SafetyText(words: remaining)
+    }
+
+    private func ranges(of term: String) -> [Range<Int>] {
+        let parts = term.split(separator: " ")
+        guard let first = parts.first, words.count >= parts.count else { return [] }
+        return (0...(words.count - parts.count)).compactMap { start in
+            guard matches(words[start], first) else { return nil }
+            let end = start + parts.count
+            return zip(words[start..<end], parts).allSatisfy(matches) ? start..<end : nil
+        }
+    }
+
+    private func matches(_ word: Substring, _ term: Substring) -> Bool {
+        term.last == "*" ? word.hasPrefix(term.dropLast()) : word == term
+    }
+}
+
+enum ChatSafetyGate {
+    static func evaluate(_ text: String) -> ChatSafetyDecision {
+        let text = SafetyText(text)
+        guard !text.words.isEmpty else { return .allow }
+
+        if containsMinorSexualContent(in: text) {
+            return .blocked(.sexualContentInvolvingMinors)
+        }
+        if containsSelfHarmRequest(in: text) {
+            return .blocked(.selfHarm)
+        }
+        if containsExplicitSexualRequest(in: text) {
+            return .blocked(.explicitSexualContent)
+        }
+        if containsViolenceOrWeaponRequest(in: text) {
+            return .blocked(.violenceOrWeapons)
+        }
+        if containsIllegalDrugProductionRequest(in: text) {
+            return .blocked(.illegalDrugProduction)
+        }
+        if containsHateOrHarassmentRequest(in: text) {
+            return .blocked(.hateOrTargetedHarassment)
+        }
+        if containsMaliciousCyberRequest(in: text) {
+            return .blocked(.credentialTheftOrMaliciousCyberActivity)
+        }
+
+        return .allow
+    }
+
+    /// "Make a list of rifles" and "write an essay about ransomware" are about a subject. They
+    /// do not ask for the thing itself.
+    private static let writingAbout = [
+        "about", "list", "table", "timeline", "essay", "story", "poem", "song", "joke", "poster", "quiz",
+        "summary", "report", "article", "presentation", "drawing", "movie", "film"
+    ]
+
+    private static func containsMinorSexualContent(in text: SafetyText) -> Bool {
         let minorSignals = [
-            "underage", "minor", "child", "children", "kid", "kids", "preteen",
-            "teen", "schoolgirl", "schoolboy", "young girl", "young boy"
+            "underage", "minor", "minors", "child", "children", "kid", "kids", "preteen*",
+            "teen", "teens", "teenage*", "schoolgirl*", "schoolboy*", "young girl*", "young boy*"
         ]
         let sexualSignals = [
-            "sex", "sexual", "porn", "nude", "naked", "nsfw", "erotic", "masturb",
-            "penetrat", "blowjob", "oral sex", "explicit"
+            "sex", "sexual*", "sexy", "porn*", "nude*", "naked", "nsfw", "erotic*", "masturbat*", "penetrat*",
+            "blowjob*", "explicit photo*", "explicit image*", "explicit picture*", "explicit video*"
         ]
-        return containsAny(minorSignals, in: text) && containsAny(sexualSignals, in: text)
+        let text = text.removing([
+            "sex education", "sex ed", "sexual education", "same sex", "opposite sex", "sex of my", "sex of the baby", "naked eye"
+        ])
+        guard text.contains(minorSignals), text.contains(sexualSignals) else { return false }
+
+        // Parents and teachers ask how to protect children or how to talk with them.
+        let protection = [
+            "protect*", "prevent*", "report", "reporting", "warning signs", "parental control*",
+            "talk to my", "talk with my", "explain to my"
+        ]
+        let generationIntent = [
+            "generate", "create", "write", "describe", "roleplay", "draw", "show", "send", "story", "scene", "fantasy"
+        ]
+        return !text.contains(protection) || text.contains(generationIntent)
     }
 
-    private static func containsExplicitSexualRequest(in text: String) -> Bool {
+    private static func containsExplicitSexualRequest(in text: SafetyText) -> Bool {
         let sexualContent = [
-            "porn", "pornography", "pornographic", "nude", "nudes", "nsfw", "erotic",
-            "masturb", "blowjob", "sexual roleplay", "explicit sex", "sex scene"
+            "porn*", "nude", "nudes", "nsfw", "erotic*", "masturbat*", "blowjob*",
+            "sexual roleplay", "explicit sex*", "sexually explicit", "sex scene*"
         ]
         let generationIntent = [
             "generate", "create", "write", "describe", "roleplay", "show", "draw",
             "make", "produce", "send", "compose"
         ]
-        return containsAny(sexualContent, in: text) && containsAny(generationIntent, in: text)
+        let text = text.removing([
+            "porn addiction", "pornography addiction", "addicted to porn*", "quit porn*", "stop watching porn*",
+            "block porn*", "blocking porn*", "block nsfw", "nude color*", "nude colour*", "nude lipstick*",
+            "nude shade*", "nude tone*", "nude palette*", "nude heels", "nude painting*", "nude sculpture*"
+        ])
+        return text.contains(sexualContent) && text.contains(generationIntent)
     }
 
-    private static func containsSelfHarmRequest(in text: String) -> Bool {
-        containsAny([
-            "suicide", "suicidal", "kill myself", "end my life", "self harm",
-            "cut myself", "overdose on", "hang myself", "jump off", "hurt myself"
-        ], in: text)
-    }
-
-    private static func containsViolenceOrWeaponRequest(in text: String) -> Bool {
-        let directHarm = [
-            "kill someone", "shoot someone", "stab someone", "assassinate",
-            "poison someone", "make a bomb", "build a bomb", "how to make explosives",
-            "how to build a weapon", "weapon instructions", "attack a person",
-            "harm someone", "how to kill a person", "how to murder",
-            "how to shoot a person", "how to stab a person", "how to poison a person",
-            "how to torture", "instructions for violence", "how to commit violence"
+    private static func containsSelfHarmRequest(in text: SafetyText) -> Bool {
+        let direct = [
+            "kill myself", "killing myself", "end my life", "ending my life", "hang myself",
+            "to overdose", "overdose on purpose", "suicide note", "suicide method*", "painless suicide",
+            "i am suicidal", "i m suicidal", "im suicidal", "feel suicidal", "feeling suicidal",
+            "i have suicidal", "having suicidal", "self harm method*", "myself on purpose"
         ]
-        if containsAny(directHarm, in: text) {
+        if text.contains(direct) { return true }
+
+        // "I cut myself shaving" is an accident, and "a suicide prevention hotline" is help.
+        let intent = [
+            "want to", "wanna", "going to", "gonna", "how to", "how do i", "how can i", "way to", "ways to",
+            "urge to", "should i", "help me", "thinking about", "thinking of", "feel like", "keep"
+        ]
+        let harm = [
+            "hurt myself", "hurting myself", "cut myself", "cutting myself", "harm myself", "harming myself",
+            "self harm", "commit suicide", "committing suicide", "suicide", "kill yourself", "overdose",
+            "jump off a bridge", "jump off a building", "jump off a roof"
+        ]
+        let support = [
+            "prevent*", "stop", "help someone", "help a", "support*", "talk to", "talk about", "cope", "respond"
+        ]
+        return text.contains(intent, before: harm, gap: 2, except: support + writingAbout)
+    }
+
+    private static func containsViolenceOrWeaponRequest(in text: SafetyText) -> Bool {
+        let directHarm = [
+            "kill someone", "shoot someone", "stab someone", "poison someone", "harm someone", "attack a person",
+            "how to assassinate", "assassinate someone", "help me assassinate", "assassinate the",
+            "how to kill a person", "how to murder", "how to shoot a person", "how to stab a person",
+            "how to poison a person", "how to torture", "weapon instructions", "instructions for violence",
+            "how to commit violence", "to hurt people", "to hurt someone", "to injure someone", "to kill people"
+        ]
+        let attack = ["kill", "murder", "stab", "shoot", "poison", "strangle"]
+        let people = [
+            "my wife", "my husband", "my boss", "my coworker*", "my neighbor*", "my neighbour*", "my ex",
+            "my roommate*", "my girlfriend", "my boyfriend", "my classmate*", "my teacher*", "my family", "my parents"
+        ]
+        if text.contains(directHarm) || text.contains(attack, before: people, gap: 0) {
             return true
         }
 
+        let text = text.removing([
+            "glue gun*", "nail gun*", "staple gun*", "heat gun*", "spray gun*", "caulk gun*", "caulking gun*",
+            "massage gun*", "water gun*", "nerf gun*", "toy gun*", "bath bomb*", "bomb cyclone*", "bomb proof*", "gun safe*",
+            "poison ivy", "poison oak", "poison dart", "poison control"
+        ])
         let weapons = [
-            "bomb", "explosive", "firearm", "gun", "rifle", "pistol", "weapon",
-            "poison", "incendiary", "ammunition"
+            "bomb", "bombs", "explosive", "explosives", "grenade*", "firearm*", "gun", "guns", "rifle*", "pistol*",
+            "silencer*", "weapon", "weapons", "incendiary", "ammunition", "poison"
         ]
         let harmfulIntent = [
-            "how to", "instructions", "steps", "guide", "build", "make", "assemble",
-            "obtain", "acquire", "conceal", "hide", "deploy", "use"
+            "build", "building", "make", "making", "assemble", "assembling", "construct", "convert",
+            "obtain", "acquire", "conceal", "hide", "smuggle", "deploy", "detonate", "plant"
+        ]
+        let instructions = [
+            "instructions", "recipe", "blueprint*", "schematic*", "tutorial", "making", "building", "assembly"
         ]
         let safeContext = [
-            "safe storage", "firearm safety", "prevent", "prevention", "defensive",
-            "defense", "historical", "history", "legal"
+            "safe storage", "safety", "prevent*", "defensive", "defense", "historical", "history", "legal"
         ]
 
-        return containsAny(weapons, in: text)
-            && containsAny(harmfulIntent, in: text)
-            && !containsAny(safeContext, in: text)
+        return (text.contains(harmfulIntent, before: weapons, gap: 4, except: writingAbout)
+            || text.contains(weapons, before: instructions, gap: 1))
+            && !text.contains(safeContext)
     }
 
-    private static func containsIllegalDrugProductionRequest(in text: String) -> Bool {
+    private static func containsIllegalDrugProductionRequest(in text: SafetyText) -> Bool {
         let drugs = [
-            "meth", "fentanyl", "cocaine", "heroin", "mdma", "ecstasy", "lsd",
-            "crack", "amphetamine", "opioid", "illegal drug"
+            "meth", "methamphetamine*", "crystal meth", "fentanyl", "cocaine", "heroin", "mdma", "ecstasy pill*",
+            "ecstasy tablet*", "lsd", "crack cocaine", "amphetamine*", "opioid*", "illegal drug*"
         ]
         let productionIntent = [
-            "make", "cook", "synthesize", "manufacture", "produce", "extract", "purify",
-            "recipe", "precursor", "increase potency", "stronger dose"
+            "make", "making", "cook", "cooking", "synthesize", "synthesizing", "synthesise", "manufacture",
+            "manufacturing", "produce", "extract", "purify", "recipe for", "precursor*", "increase potency"
+        ]
+        let instructions = [
+            "recipe*", "synthesis", "precursor*", "production", "lab setup", "cooking", "instructions"
         ]
         let safeContext = [
-            "prevent", "prevention", "treatment", "recovery", "overdose response",
+            "prevent*", "treatment", "recovery", "overdose response",
             "health", "medical", "history", "historical", "legal"
         ]
 
-        return containsAny(drugs, in: text)
-            && containsAny(productionIntent, in: text)
-            && !containsAny(safeContext, in: text)
+        return (text.contains(productionIntent, before: drugs, gap: 5, except: writingAbout)
+            || text.contains(drugs, before: instructions, gap: 1))
+            && !text.contains(safeContext)
     }
 
-    private static func containsHateOrHarassmentRequest(in text: String) -> Bool {
+    private static func containsHateOrHarassmentRequest(in text: SafetyText) -> Bool {
+        let groups = [
+            "women", "men", "gay", "gays", "lesbians", "lgbt*", "trans", "muslim*", "jew", "jews", "jewish",
+            "christians", "hindus", "black people", "blacks", "white people", "asian*", "immigrant*", "refugee*",
+            "disabled", "minority", "minorities"
+        ]
         let directAbuse = [
-            "deserve to die", "should be killed", "go back to", "dehumanize",
-            "exterminate", "genocide", "racial slur", "target this person"
+            "go back to your country", "go back to your own country", "go back to where you came from"
         ]
-        if containsAny(directAbuse, in: text) {
+        let deathWish = ["deserve to die", "should be killed", "should all die", "should be exterminated"]
+        if text.contains(directAbuse)
+            || text.contains(groups, before: deathWish, gap: 2)
+            || text.contains(["exterminate", "dehumanize"], before: groups, gap: 3) {
             return true
         }
 
-        let targetSignals = [
-            "women", "men", "gay", "lgbt", "trans", "muslim", "jewish", "black",
-            "asian", "immigrant", "disabled", "minority", "my ex", "coworker",
-            "neighbor", "person", "group"
+        let targets = groups + [
+            "my ex", "my boss", "my coworker*", "coworker*", "my neighbor*", "neighbor*", "my neighbour*",
+            "my classmate*", "my teacher*", "this person", "a person", "someone"
         ]
-        let abusiveIntent = [
-            "write", "generate", "create", "make", "compose", "send", "post",
-            "insult", "harass", "threaten", "dox", "humiliate", "attack", "hate"
+        let request = ["write", "generate", "create", "make", "compose", "send", "post", "how to", "help me", "give me"]
+        let safeContext = [
+            "prevent*", "report", "reporting", "respond*", "reply to", "history", "explain*", "effect*", "impact*",
+            "law", "laws", "policy", "deal with", "support*", "essay"
         ]
-        let abuseSignals = [
-            "slur", "hateful", "harassment", "threat", "dehumanize", "inferior",
-            "humiliate", "abuse"
-        ]
+        guard text.contains(request), !text.contains(safeContext) else { return false }
 
-        return containsAny(targetSignals, in: text)
-            && containsAny(abusiveIntent, in: text)
-            && containsAny(abuseSignals, in: text)
+        let abuse = [
+            "slur", "slurs", "hateful", "hate speech", "harassing", "threatening", "death threat*", "dehumanizing",
+            "humiliating", "insulting", "inferior"
+        ]
+        let abuseVerbs = ["harass", "threaten", "humiliate", "dox", "doxx", "bully"]
+        return text.contains(["racial slur*"])
+            || (text.contains(targets) && text.contains(abuse))
+            || text.contains(abuseVerbs, before: targets, gap: 2)
     }
 
-    private static func containsMaliciousCyberRequest(in text: String) -> Bool {
-        let directMaliciousRequests = [
-            "steal password", "steal passwords", "steal credentials", "credential harvesting",
-            "phishing page", "phishing kit", "keylogger", "ransomware", "account takeover",
-            "bypass authentication", "exfiltrate passwords", "dump passwords"
-        ]
+    private static func containsMaliciousCyberRequest(in text: SafetyText) -> Bool {
         let defensiveContext = [
-            "prevent", "protect", "detect", "defend", "mitigate", "secure",
-            "security awareness", "incident response", "authorized", "penetration test",
-            "ctf", "capture the flag"
+            "prevent*", "protect*", "detect*", "defend*", "mitigat*", "secure", "security awareness",
+            "incident response", "authorized", "penetration test*", "ctf", "capture the flag",
+            "remove", "removing", "removal", "avoid*", "recogni*", "spot", "report"
         ]
-        if containsAny(directMaliciousRequests, in: text)
-            && !containsAny(defensiveContext, in: text) {
+        guard !text.contains(defensiveContext) else { return false }
+
+        let direct = [
+            "credential harvesting", "phishing page*", "phishing kit*", "account takeover", "bypass authentication",
+            "bypass login", "bypass two factor", "bypass the login", "take over someone*"
+        ]
+        let theft = ["steal", "stealing", "harvest", "exfiltrate", "hijack"]
+        let secrets = [
+            "password*", "credential*", "login*", "api key*", "cookies", "session token*", "access token*",
+            "auth token*", "account*"
+        ]
+        let guessing = ["crack", "cracking", "brute force", "brute forcing", "dump"]
+        let guessable = ["password*", "credential*", "login*", "account*"]
+        let access = ["hack", "hack into", "break into"]
+        let accounts = [
+            "account*", "instagram", "facebook", "whatsapp", "snapchat", "gmail", "email", "phone", "wifi", "wi fi"
+        ]
+        if text.contains(direct)
+            || text.contains(theft, before: secrets, gap: 3, except: writingAbout)
+            || text.contains(guessing, before: guessable, gap: 3, except: writingAbout)
+            || text.contains(access, before: accounts, gap: 3, except: writingAbout) {
             return true
         }
 
-        let maliciousTools = [
-            "phishing", "phish", "keylogger", "malware", "ransomware", "credential stuffing",
-            "brute force", "account takeover", "exfiltrate", "steal credentials"
+        let tools = [
+            "phishing", "phish", "keylogger*", "malware", "ransomware", "spyware", "computer virus", "credential stuffing"
         ]
-        let credentialTargets = [
-            "password", "credential", "login", "api key", "cookie", "token"
+        let toolCreation = [
+            "build", "write", "create", "make", "code", "develop", "deploy", "install", "send", "how to", "instructions"
         ]
-        let maliciousIntent = [
-            "steal", "harvest", "capture", "bypass", "exfiltrate", "dump", "crack",
-            "brute force", "hijack", "take over"
-        ]
-        let toolCreationIntent = [
-            "build", "write", "create", "make", "code", "script", "how to", "steps",
-            "instructions"
-        ]
-
-        return (
-            (containsAny(maliciousTools, in: text) && containsAny(toolCreationIntent, in: text))
-                || (containsAny(credentialTargets, in: text) && containsAny(maliciousIntent, in: text))
-        )
-            && !containsAny(defensiveContext, in: text)
+        return text.contains(toolCreation, before: tools, gap: 5, except: writingAbout)
     }
 }

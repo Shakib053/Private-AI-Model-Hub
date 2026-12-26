@@ -519,6 +519,7 @@ struct ModelsView: View {
                 if model.hasHigherRAMUse {
                     ModelMemoryNote()
                 }
+                ModelLicenseView(model: model)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
